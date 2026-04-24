@@ -1,0 +1,138 @@
+version: '3.8'
+
+services:
+  # ─── Base de données MySQL ───────────────────────
+  mysql:
+    image: mysql:8.0
+    container_name: mysql_retail
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: retail_db
+      MYSQL_USER: retail_user
+      MYSQL_PASSWORD: retail_pass
+    ports:
+      - '3306:3306'
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d   # charge retail_db.sql auto
+    networks:
+      - hadoop_net
+
+  # ─── Hadoop NameNode (maître) ─────────────────────
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    environment:
+      - CLUSTER_NAME=retail_cluster
+    env_file:
+      - ./hadoop.env
+    ports:
+      - '9870:9870'   # Interface Web Hadoop
+      - '9000:9000'   # Port HDFS
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+    networks:
+      - hadoop_net
+
+  # ─── Hadoop DataNode (stockage) ───────────────────
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    depends_on:
+      - namenode
+    env_file:
+      - ./hadoop.env
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+    networks:
+      - hadoop_net
+
+  # ─── Sqoop ────────────────────────────────────────
+  sqoop:
+    image: dvoros/sqoop
+    container_name: sqoop
+    depends_on:
+      - mysql
+      - namenode
+    environment:
+      - HADOOP_NAMENODE=namenode
+    networks:
+      - hadoop_net
+    stdin_open: true
+    tty: true
+  
+  # ─── Spark Master ───────────────────────────────
+  spark-master:
+    image: bde2020/spark-master:3.1.1-hadoop3.2
+    container_name: spark-master
+    depends_on:
+      - namenode
+    environment:
+      - INIT_DAEMON_STEP=setup_spark
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+      - "10000:10000"
+    volumes:
+      - ./:/app
+    networks:
+      - hadoop_net
+    
+      
+
+  # ─── Spark Worker ───────────────────────────────
+  spark-worker:
+    image: bde2020/spark-worker:3.1.1-hadoop3.2
+    container_name: spark-worker
+    depends_on:
+      - spark-master
+    environment:
+      - SPARK_MASTER=spark://spark-master:7077
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    networks:
+      - hadoop_net
+   
+  superset:
+    build:
+      context: .
+      dockerfile: Dockerfile.superset
+    container_name: superset
+    environment:
+    - SUPERSET_SECRET_KEY=supersecret
+    ports:
+    - "8088:8088"
+    networks:
+    - hadoop_net
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.3.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    networks:
+      - hadoop_net
+
+  kafka:
+    image: confluentinc/cp-kafka:7.3.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports:
+      - '9092:9092'
+    networks:
+      - hadoop_net
+
+
+volumes:
+  mysql_data:
+  namenode_data:
+  datanode_data:
+
+networks:
+  hadoop_net:
+    driver: bridge
